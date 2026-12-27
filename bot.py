@@ -95,9 +95,19 @@ def trading_day(now=None):
 
 
 def yahoo_chart(yahoo_symbol, range_, interval):
+    # The egress proxy truncates most Yahoo responses from the bot host
+    # (measured 28 Dec 2026: ~30% of calls complete), so retry the
+    # idempotent GET until one lands whole.  Orders are never retried.
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/"
            f"{yahoo_symbol}?range={range_}&interval={interval}")
-    return http_json(url)["chart"]["result"][0]
+    last = None
+    for _ in range(10):
+        try:
+            return http_json(url)["chart"]["result"][0]
+        except Exception as e:
+            last = e
+            time.sleep(1)
+    raise last
 
 
 def daily_closes(yahoo_symbol):
