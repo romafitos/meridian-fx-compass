@@ -139,18 +139,25 @@ def unit_value_usd(symbol, prices):
     return prices[symbol]
 
 
+_LAST_PRICES = {}
+
+
 def live_prices():
-    out = {}
+    # Smallest chart payload (5d/1d, ~1.8 KB) completes through the
+    # truncating proxy far more often than 1d/5m (~15 KB); only the
+    # meta regularMarketPrice is read.  A pair that still fails keeps
+    # its last good price: prices only size orders and convert units,
+    # so a minutes-stale quote beats skipping the whole cycle.
     for symbol, yahoo_symbol in PAIRS.items():
         try:
-            price = float(yahoo_chart(yahoo_symbol, "1d", "5m")
+            price = float(yahoo_chart(yahoo_symbol, "5d", "1d")
                           ["meta"]["regularMarketPrice"])
         except Exception as e:
             log(f"price failed {symbol}: {e}")
             continue
         if price > 0:
-            out[symbol] = price
-    return out
+            _LAST_PRICES[symbol] = price
+    return dict(_LAST_PRICES)
 
 
 class Bot:
