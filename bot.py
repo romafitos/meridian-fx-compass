@@ -34,14 +34,15 @@ COMMIT8 = os.environ.get("RACE_COMMIT8", "").lower()
 STATE_PATH = os.environ.get("BOT_STATE", "state.json")
 POLL_SEC = 30
 
-# symbol on predicted.gg -> Kraken pair used only as a public price source
+# symbol on predicted.gg -> Yahoo Finance symbol, public price source only
+# (Kraken's API timed out from the bot host on 28 Dec 2026; Yahoo answered.)
 PAIRS = {
-    "EUR-USD.MASSIVE_FX": "EURUSD",
-    "GBP-USD.MASSIVE_FX": "GBPUSD",
-    "AUD-USD.MASSIVE_FX": "AUDUSD",
-    "USD-CAD.MASSIVE_FX": "USDCAD",
-    "USD-CHF.MASSIVE_FX": "USDCHF",
-    "EUR-GBP.MASSIVE_FX": "EURGBP",
+    "EUR-USD.MASSIVE_FX": "EURUSD=X",
+    "GBP-USD.MASSIVE_FX": "GBPUSD=X",
+    "AUD-USD.MASSIVE_FX": "AUDUSD=X",
+    "USD-CAD.MASSIVE_FX": "USDCAD=X",
+    "USD-CHF.MASSIVE_FX": "USDCHF=X",
+    "EUR-GBP.MASSIVE_FX": "EURGBP=X",
 }
 GROSS = 3.60            # total notional / equity across the six pairs
 CHUNK_FRAC = 0.20       # max notional per order, as a fraction of equity
@@ -93,12 +94,16 @@ def trading_day(now=None):
     return day.isoformat()
 
 
-def daily_closes(kraken_pair):
-    url = (f"https://api.kraken.com/0/public/OHLC?pair={kraken_pair}"
-           f"&interval=1440&assetVersion=1")
-    doc = http_json(url)
-    key = [k for k in doc["result"] if k != "last"][0]
-    return [float(r[4]) for r in doc["result"][key]]
+def yahoo_chart(yahoo_symbol, range_, interval):
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/"
+           f"{yahoo_symbol}?range={range_}&interval={interval}")
+    return http_json(url)["chart"]["result"][0]
+
+
+def daily_closes(yahoo_symbol):
+    res = yahoo_chart(yahoo_symbol, "1mo", "1d")
+    closes = res["indicators"]["quote"][0]["close"]
+    return [float(c) for c in closes if c]
 
 
 def fade_signal(closes):
@@ -125,16 +130,16 @@ def unit_value_usd(symbol, prices):
 
 
 def live_prices():
-    query = ",".join(PAIRS.values())
-    doc = http_json(
-        f"https://api.kraken.com/0/public/Ticker?assetVersion=1&pair={query}")
     out = {}
-    for symbol, pair in PAIRS.items():
-        t = doc["result"].get(pair[:3] + "/" + pair[3:])
-        if t:
-            ask, bid = float(t["a"][0]), float(t["b"][0])
-            if ask > 0 and bid > 0:
-                out[symbol] = (ask + bid) / 2.0
+    for symbol, yahoo_symbol in PAIRS.items():
+        try:
+            price = float(yahoo_chart(yahoo_symbol, "1d", "5m")
+                          ["meta"]["regularMarketPrice"])
+        except Exception as e:
+            log(f"price failed {symbol}: {e}")
+            continue
+        if price > 0:
+            out[symbol] = price
     return out
 
 
