@@ -65,9 +65,22 @@ def http_json(url, payload=None, auth=False):
         headers["Content-Type"] = "application/json"
     if auth:
         headers["Authorization"] = "Bearer " + KEY
-    req = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode())
+    # The egress proxy truncates many responses from the bot host
+    # (measured 28 Dec 2026), so idempotent GETs retry until one
+    # lands whole.  POSTs (orders) are never retried.
+    attempts = 1 if data else 8
+    last = None
+    for _ in range(attempts):
+        req = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError:
+            raise
+        except Exception as e:
+            last = e
+            time.sleep(1)
+    raise last
 
 
 def trading_day(now=None):
