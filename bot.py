@@ -51,6 +51,7 @@ ARM = 0.0060            # trailing lock arms at +0.60%
 TRAIL = 0.0025          # flatten 0.25pt below the day peak once armed
 HARD_LOCK = 0.0120      # flatten the day at +1.20%
 MAX_ORDERS_PER_DAY = 600
+FLATTEN_RETRY_SEC = 120  # spacing between flatten attempts once latched
 NY = ZoneInfo("America/New_York")
 
 
@@ -226,7 +227,7 @@ class Bot:
             f"avg={o.get('avg_price')}")
         return doc
 
-    def move_toward(self, targets, equity, prices):
+    def move_toward(self, targets, equity, prices, min_frac=0.01):
         """One chunk per pair per cycle toward signed notional targets."""
         pos = self.positions()
         for symbol in PAIRS:
@@ -238,7 +239,7 @@ class Bot:
             unit = unit_value_usd(symbol, prices)
             current = pos.get(symbol, 0.0) * unit
             delta = targets.get(symbol, 0.0) - current
-            if abs(delta) < equity * 0.01:
+            if abs(delta) < equity * min_frac:
                 continue
             chunk = max(-CHUNK_FRAC * equity,
                         min(CHUNK_FRAC * equity, delta))
@@ -250,11 +251,13 @@ class Bot:
                 self.order(symbol, "sell", qty=abs(chunk) / unit)
 
     def flatten(self, equity, prices):
-        self.move_toward({s: 0.0 for s in PAIRS}, equity, prices)
+        self.state["last_flatten_ts"] = time.time()
+        self.move_toward({s: 0.0 for s in PAIRS}, equity, prices,
+                         min_frac=0.002)
         pos = self.positions()
         left = {s: q for s, q in pos.items()
                 if s in PAIRS and abs(q) * unit_value_usd(s, prices)
-                > equity * 0.01}
+                > equity * 0.002}
         return not left
 
     def new_day(self, day, equity):
@@ -268,7 +271,8 @@ class Bot:
             targets[symbol] = sig * (GROSS / len(PAIRS)) * equity
             log(f"day {day} target {symbol}: {targets[symbol]:+.0f}")
         self.state.update(day=day, ref_equity=equity, peak=0.0,
-                          done=False, targets=targets, orders_today=0)
+                          done=False, targets=targets, orders_today=0,
+                          last_flatten_ts=0.0)
         self.save()
 
     def step(self):
@@ -289,7 +293,19 @@ class Bot:
         ref = self.state["ref_equity"] or equity
         move = equity / ref - 1.0
         self.state["peak"] = max(self.state["peak"], move)
-        if not self.state["done"]:
+        if self.state["done"]:
+            # Latched for the day (measured 28 Dec 2026: without the
+            # latch, a partial flatten that nudged equity back above
+            # the stop re-entered the targets, hit the stop again,
+            # and churned spread/fees every cycle).  Only keep
+            # flattening residual legs, spaced out so venue refusals
+            # (triangular_arb on EUR/GBP sells) cannot burn the
+            # daily order budget before the check clears.
+            if time.time() - self.state.get("last_flatten_ts", 0) \
+                    >= FLATTEN_RETRY_SEC:
+                if self.flatten(equity, prices):
+                    log(f"day {day} flat, locked move {move:+.3%}")
+        else:
             reason = None
             if move <= STOP:
                 reason = f"stop {move:+.3%}"
@@ -300,8 +316,11 @@ class Bot:
                 reason = f"trailing lock peak {self.state['peak']:+.3%} now {move:+.3%}"
             if reason:
                 log(f"flatten day {day}: {reason}")
+                # Latch BEFORE flattening: the day is over even if
+                # some legs refuse or fill late.
+                self.state["done"] = True
+                self.save()
                 if self.flatten(equity, prices):
-                    self.state["done"] = True
                     log(f"day {day} flat, locked move {move:+.3%}")
             else:
                 self.move_toward(self.state["targets"], equity, prices)
