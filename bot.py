@@ -194,7 +194,9 @@ class Bot:
         if notional is not None:
             body["notional"] = f"{notional:.2f}"
         else:
-            body["qty"] = f"{qty:.8f}".rstrip("0").rstrip(".")
+            # MASSIVE_FX pairs trade in whole units (qty_increment 1,
+            # measured 28 Dec 2026); fractional qty is refused 422.
+            body["qty"] = str(max(1, round(qty)))
         try:
             doc = http_json(API + "/v1/orders", payload=body, auth=True)
         except urllib.error.HTTPError as e:
