@@ -12,23 +12,23 @@ splits ending 17:00 New York time.
 The strategy fades short-horizon moves: each trading day it takes the
 opposite side of the blended 3-day/10-day move in EUR-USD, GBP-USD,
 AUD-USD, USD-CAD, USD-CHF and EUR-GBP (MASSIVE_FX venue), long or
-short, at 360% gross (60% of equity per pair). Every day is truncated:
-the book flattens at -0.45% (stop), a trailing lock arms at +0.60% and
-flattens 0.25 points off the day peak, and +1.20% is a hard lock.
-Gamma = 10 punishes a negative split far more than it rewards one big
-day, so the left tail is cut and the right tail is trailed rather than
-capped flat. Orders are sliced to at most 20% of equity (the venue
+short, concentrated in the four strongest |signal|/vol pairs at 480%
+gross (120% of equity per pair). The day flattens at -1.00% (tail
+insurance only) and a trailing lock arms at +0.60% and flattens 0.25
+points off the day peak; there is no hard lock, because the upside
+tail is what a Top-25 finish needs. Orders are sliced to at most 20% of equity (the venue
 caps opening orders at 25%), partial fills are topped up on later
 cycles, and every race order is tagged `mf1.<commit8>.<n>`.
 
-Why this shape: on 721 days of Kraken daily history, in 143
-non-overlapping 5-day blocks, fading the 3-day move at 300% gross gave
-median MPPM(gamma=10) about +0.07 with a 90th percentile near +0.9,
-while trend-following the same pairs gave median about -0.19. The
-starter shape (long-only, 15% per pair, 60% gross) is sized far below
-what a paid split needs in a market whose majors move roughly 0.3% a
-day. Sizing to 360% gross with daily truncation raises the chance of
-reaching the paid zone; it does not guarantee it.
+Why this shape: on 721 days of Kraken daily history, in 142
+non-overlapping 5-day blocks plus a Brownian-bridge intraday
+sensitivity, the original six-pair 360% book with a -0.45% stop and
++1.20% hard lock gave P(MPPM > 0.4) about 0.26; concentrating in the
+top-4 pairs at 480% gross, dropping the hard lock and widening the
+stop to -1.00% raised it to about 0.42, and P(MPPM > 1.0) from 0.06
+to 0.22. The tight stop whipsawed on 39% of days intraday and the
+hard lock cut exactly the tail the paid zone requires. It raises the
+chance of reaching the paid zone; it does not guarantee it.
 
 ## Run it
 

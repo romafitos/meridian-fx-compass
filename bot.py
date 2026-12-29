@@ -44,12 +44,19 @@ PAIRS = {
     "USD-CHF.MASSIVE_FX": "USDCHF=X",
     "EUR-GBP.MASSIVE_FX": "EURGBP=X",
 }
-GROSS = 3.60            # total notional / equity across the six pairs
+GROSS = 4.80            # total notional / equity, concentrated in TOP_K pairs
+TOP_K = 4               # strongest |signal|/vol pairs carry the whole gross
 CHUNK_FRAC = 0.20       # max notional per order, as a fraction of equity
-STOP = -0.0045          # flatten the day at -0.45%
+STOP = -0.0100          # flatten the day at -1.00% (tail insurance only)
 ARM = 0.0060            # trailing lock arms at +0.60%
 TRAIL = 0.0025          # flatten 0.25pt below the day peak once armed
-HARD_LOCK = 0.0120      # flatten the day at +1.20%
+HARD_LOCK = 9.99        # no hard lock: upside tail is what Top-25 needs
+# 29 Dec 2026 retune (142 non-overlapping 5d blocks + Brownian-bridge
+# intraday sensitivity, work/backtest2.py): baseline 6-pair 360% stop
+# -0.45% hard +1.20% gave bridge P(MPPM>0.4)=.264; top4+gross480+no
+# hard+stop -1.00% gave .420, P(MPPM>1.0) .055 -> .215.  The -0.45%
+# stop whipsawed (39% of days intraday) and the +1.20% hard lock cut
+# exactly the tail a rank-#1031 entry needs.
 MAX_ORDERS_PER_DAY = 600
 FLATTEN_RETRY_SEC = 120  # spacing between flatten attempts once latched
 NY = ZoneInfo("America/New_York")
@@ -131,17 +138,25 @@ def daily_closes(yahoo_symbol):
 
 
 def fade_signal(closes):
-    """+1 long / -1 short: fade the blended 3d and 10d move."""
-    if len(closes) < 12:
-        return 0
+    """(sign, strength): fade the blended 3d and 10d move.
+
+    Strength is |blend| scaled by 20d daily vol, used to rank pairs
+    for the TOP_K concentration.
+    """
+    if len(closes) < 22:
+        return 0, 0.0
     r3 = closes[-1] / closes[-4] - 1.0
     r10 = closes[-1] / closes[-11] - 1.0
     blend = 0.6 * r3 + 0.4 * r10
+    rets = [closes[i] / closes[i - 1] - 1.0 for i in range(-20, 0)]
+    mean = sum(rets) / len(rets)
+    vol = (sum((r - mean) ** 2 for r in rets) / len(rets)) ** 0.5
+    strength = abs(blend) / vol if vol > 0 else 0.0
     if blend > 0.0002:
-        return -1
+        return -1, strength
     if blend < -0.0002:
-        return 1
-    return 0
+        return 1, strength
+    return 0, 0.0
 
 
 def unit_value_usd(symbol, prices):
@@ -261,15 +276,22 @@ class Bot:
         return not left
 
     def new_day(self, day, equity):
-        targets = {}
+        signals = {}
         for symbol, pair in PAIRS.items():
             try:
-                sig = fade_signal(daily_closes(pair))
+                signals[symbol] = fade_signal(daily_closes(pair))
             except Exception as e:
                 log(f"signal failed {symbol}: {e}")
-                sig = 0
-            targets[symbol] = sig * (GROSS / len(PAIRS)) * equity
-            log(f"day {day} target {symbol}: {targets[symbol]:+.0f}")
+                signals[symbol] = (0, 0.0)
+        ranked = sorted((s for s in PAIRS if signals[s][0] != 0),
+                        key=lambda s: -signals[s][1])
+        chosen = set(ranked[:TOP_K])
+        targets = {}
+        for symbol in PAIRS:
+            sig = signals[symbol][0] if symbol in chosen else 0
+            targets[symbol] = sig * (GROSS / TOP_K) * equity
+            log(f"day {day} target {symbol}: {targets[symbol]:+.0f} "
+                f"strength={signals[symbol][1]:.2f}")
         self.state.update(day=day, ref_equity=equity, peak=0.0,
                           done=False, targets=targets, orders_today=0,
                           last_flatten_ts=0.0)
